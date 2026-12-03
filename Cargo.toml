@@ -40,8 +40,11 @@ openssl = { version = "0.10", optional = true }
 hybrid-array = "0.4"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net"] }
 test-with = { version = "0.15", default-features = false }
+# `tests/create_item_unprompted.rs` serves a fake Secret Service over a peer-to-peer connection (5.19 has
+# `async_io_unix_stream`).
+zbus = { version = "5.19", default-features = false, features = ["blocking-api", "p2p"] }
 
 [package.metadata.docs.rs]
 features = ["rt-tokio-crypto-rust"]

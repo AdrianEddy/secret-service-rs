@@ -5,17 +5,12 @@
 
 use crate::error::Error;
 use crate::proxy::SecretStruct;
-use crate::proxy::prompt::{Completed, PromptProxy, PromptProxyBlocking};
+use crate::proxy::prompt::Completed;
 use crate::proxy::service::{ServiceProxy, ServiceProxyBlocking};
 use crate::session::Session;
 use crate::session::encrypt;
-use crate::ss::SS_DBUS_NAME;
 
-use futures_util::StreamExt;
-use zbus::{
-    proxy::CacheProperties,
-    zvariant::{self, ObjectPath},
-};
+use zbus::zvariant::{self, ObjectPath};
 
 // Helper enum for locking
 pub(crate) enum LockAction {
@@ -98,43 +93,28 @@ pub(crate) fn format_secret(
     }
 }
 
-// TODO: Users could pass their own window ID in.
-const NO_WINDOW_ID: &str = "";
+// The window id of the prompts the crate shows itself. A caller handed a `CreatePrompt` passes its
+// own to `CreatePrompt::prompt`.
+// TODO: Users could pass their own window ID in for those too.
+pub(crate) const NO_WINDOW_ID: &str = "";
 
 pub(crate) async fn exec_prompt(
     conn: zbus::Connection,
     prompt: &ObjectPath<'_>,
 ) -> Result<zvariant::OwnedValue, Error> {
-    let prompt_proxy = PromptProxy::builder(&conn)
-        .destination(SS_DBUS_NAME)?
-        .path(prompt)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await?;
-
-    let mut receive_completed_iter = prompt_proxy.receive_completed().await?;
-    prompt_proxy.prompt(NO_WINDOW_ID).await?;
-
-    handle_signal(receive_completed_iter.next().await)
+    crate::Prompt::new(conn, prompt.to_owned().into())
+        .prompt(NO_WINDOW_ID)
+        .await
 }
 
 pub(crate) fn exec_prompt_blocking(
     conn: zbus::blocking::Connection,
     prompt: &ObjectPath,
 ) -> Result<zvariant::OwnedValue, Error> {
-    let prompt_proxy = PromptProxyBlocking::builder(&conn)
-        .destination(SS_DBUS_NAME)?
-        .path(prompt)?
-        .cache_properties(CacheProperties::No)
-        .build()?;
-
-    let mut receive_completed_iter = prompt_proxy.receive_completed()?;
-    prompt_proxy.prompt(NO_WINDOW_ID)?;
-
-    handle_signal(receive_completed_iter.next())
+    crate::blocking::Prompt::new(conn, prompt.to_owned().into()).prompt(NO_WINDOW_ID)
 }
 
-fn handle_signal(signal: Option<Completed>) -> Result<zvariant::OwnedValue, Error> {
+pub(crate) fn handle_signal(signal: Option<Completed>) -> Result<zvariant::OwnedValue, Error> {
     // The signal stream ends without yielding a `Completed` signal when the
     // connection it was created from is closed, so the prompt can no longer
     // complete and we have no way of knowing whether it was accepted.

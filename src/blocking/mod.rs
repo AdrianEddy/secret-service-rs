@@ -19,9 +19,11 @@ use std::collections::HashMap;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 
 mod collection;
-pub use collection::Collection;
+pub use collection::{Collection, CreatePrompt, Created};
 mod item;
 pub use item::Item;
+mod prompt;
+pub(crate) use prompt::Prompt;
 
 /// Secret Service Struct.
 ///

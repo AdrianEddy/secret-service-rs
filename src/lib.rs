@@ -127,12 +127,15 @@ mod ss;
 mod util;
 
 mod collection;
-pub use collection::Collection;
+pub use collection::{Collection, CreatePrompt, Created};
 
 pub use error::Error;
 
 mod item;
 pub use item::Item;
+
+mod prompt;
+pub(crate) use prompt::Prompt;
 
 pub use session::EncryptionType;
 

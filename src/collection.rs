@@ -1,15 +1,16 @@
 use crate::Error;
 use crate::Item;
+use crate::Prompt;
 use crate::proxy::collection::CollectionProxy;
 use crate::proxy::service::ServiceProxy;
 use crate::session::Session;
 use crate::ss::{SS_DBUS_NAME, SS_ITEM_ATTRIBUTES, SS_ITEM_LABEL};
-use crate::util::{LockAction, exec_prompt, format_secret, lock_or_unlock};
+use crate::util::{LockAction, NO_WINDOW_ID, exec_prompt, format_secret, lock_or_unlock};
 
 use std::collections::HashMap;
 use zbus::{
     proxy::CacheProperties,
-    zvariant::{Dict, ObjectPath, OwnedObjectPath, Value},
+    zvariant::{Dict, OwnedObjectPath, Value},
 };
 
 // Collection struct.
@@ -137,6 +138,10 @@ impl<'a> Collection<'a> {
         Ok(self.collection_proxy.set_label(new_label).await?)
     }
 
+    /// Creates an item, first showing the prompt the service may ask for and waiting until the user
+    /// answers it.
+    ///
+    /// [`create_item_unprompted`](Self::create_item_unprompted) hands that prompt back instead.
     pub async fn create_item(
         &self,
         label: &str,
@@ -145,6 +150,28 @@ impl<'a> Collection<'a> {
         replace: bool,
         content_type: &str,
     ) -> Result<Item<'_>, Error> {
+        match self
+            .create_item_unprompted(label, attributes, secret, replace, content_type)
+            .await?
+        {
+            Created::Item(item) => Ok(item),
+            Created::Prompt(prompt) => prompt.prompt(NO_WINDOW_ID).await,
+        }
+    }
+
+    /// Creates an item as [`create_item`](Self::create_item) does, but when the service asks for a
+    /// prompt first (`CreateItem` answers with one instead of the item), hands it back as
+    /// [`Created::Prompt`] rather than showing it. The caller shows it ([`CreatePrompt::prompt`],
+    /// which returns the item) or dismisses it ([`CreatePrompt::dismiss`]), so a caller that may
+    /// not prompt never waits on one.
+    pub async fn create_item_unprompted(
+        &self,
+        label: &str,
+        attributes: HashMap<&str, &str>,
+        secret: &[u8],
+        replace: bool,
+        content_type: &str,
+    ) -> Result<Created<'_>, Error> {
         let secret_struct = format_secret(self.session, secret, content_type)?;
 
         let mut properties: HashMap<&str, Value> = HashMap::new();
@@ -158,31 +185,74 @@ impl<'a> Collection<'a> {
             .create_item(properties, secret_struct, replace)
             .await?;
 
-        // This prompt handling is practically identical to create_collection
-        let item_path: ObjectPath = {
-            // Get path of created object
-            let created_path = created_item.item;
+        // The item "/": the service creates the item only once its prompt is shown and accepted.
+        if created_item.item.as_str() == "/" {
+            return Ok(Created::Prompt(CreatePrompt {
+                prompt: Prompt::new(self.conn.clone(), created_item.prompt),
+                session: self.session,
+                service_proxy: self.service_proxy,
+            }));
+        }
 
-            // Check if that path is "/", if so should execute a prompt
-            if created_path.as_str() == "/" {
-                let prompt_path = created_item.prompt;
+        Ok(Created::Item(
+            Item::new(
+                self.conn.clone(),
+                self.session,
+                self.service_proxy,
+                created_item.item,
+            )
+            .await?,
+        ))
+    }
+}
 
-                // Exec prompt and parse result
-                let prompt_res = exec_prompt(self.conn.clone(), &prompt_path).await?;
-                prompt_res.try_into()?
-            } else {
-                // if not, just return created path
-                created_path.into()
-            }
-        };
+/// What [`Collection::create_item_unprompted`] got from the service.
+#[must_use = "this `Created` may be a `Prompt`, which must be shown or dismissed"]
+pub enum Created<'a> {
+    /// The item, created.
+    Item(Item<'a>),
+    /// The prompt the service asks the caller to show first: it creates the item only once the
+    /// user accepts it.
+    Prompt(CreatePrompt<'a>),
+}
 
-        Item::new(
-            self.conn.clone(),
-            self.session,
-            self.service_proxy,
-            item_path.into(),
-        )
-        .await
+/// The prompt the service asks the caller to show before it creates an item, which
+/// [`Collection::create_item_unprompted`] hands back as [`Created::Prompt`].
+///
+/// The service creates the item only if the prompt is shown ([`prompt`](Self::prompt)) and the
+/// user accepts it. [`dismiss`](Self::dismiss) withdraws it without showing anything, and no item
+/// is created.
+#[must_use = "the item is created only once the prompt is shown; dismiss it to withdraw it"]
+pub struct CreatePrompt<'a> {
+    prompt: Prompt,
+    session: &'a Session,
+    service_proxy: &'a ServiceProxy<'a>,
+}
+
+impl<'a> CreatePrompt<'a> {
+    /// Shows the prompt (`Prompt.Prompt`) over the window `window_id` names (the platform's
+    /// window identifier as text, or "" for none), waits until the user accepts or dismisses it,
+    /// and returns the item it created.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Prompt`] when the prompt is dismissed, [`Error::PromptDisconnected`] when the
+    /// connection closes before it completes, [`Error::Zvariant`] when it completes with no
+    /// object path, or the failure of a D-Bus call.
+    pub async fn prompt(self, window_id: &str) -> Result<Item<'a>, Error> {
+        let conn = self.prompt.conn.clone();
+        let item_path = OwnedObjectPath::try_from(self.prompt.prompt(window_id).await?)?;
+        Item::new(conn, self.session, self.service_proxy, item_path).await
+    }
+
+    /// Dismisses the prompt without showing it (`Prompt.Dismiss`), so the service creates no
+    /// item.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the D-Bus call.
+    pub async fn dismiss(self) -> Result<(), Error> {
+        self.prompt.dismiss().await
     }
 }
 
