@@ -49,6 +49,9 @@ macro_rules! feature_needed {
     }
 }
 
+/// Size in bytes of a number modulo `DH_PRIME` (the 1024-bit Second Oakley Group).
+const DH_KEY_BYTES: usize = 128;
+
 type AesKey = Array<u8, U16>;
 /// AES-CBC initialization vector
 pub type AesIv = [u8; 16];
@@ -66,7 +69,7 @@ struct Keypair {
 
 impl Keypair {
     fn generate() -> Self {
-        let mut private_key_bytes = [0; 128];
+        let mut private_key_bytes = [0; DH_KEY_BYTES];
         getrandom::fill(&mut private_key_bytes).expect("platform RNG failed");
 
         let private_key = BigUint::from_bytes_be(&private_key_bytes);
@@ -82,14 +85,10 @@ impl Keypair {
         // Derive the shared secret the server and us.
         let common_secret = powm(server_public_key, &self.private, &DH_PRIME);
 
-        let mut common_secret_bytes = common_secret.to_bytes_be();
-        let mut common_secret_padded = vec![0; 128 - common_secret_bytes.len()];
-        common_secret_padded.append(&mut common_secret_bytes);
-
         // hkdf
 
         // input keying material
-        let ikm = common_secret_padded;
+        let ikm = to_padded_bytes(&common_secret);
         let salt = None;
 
         // output keying material
@@ -98,6 +97,24 @@ impl Keypair {
 
         Array::from(okm)
     }
+
+    /// The public key as sent to the service: always `DH_KEY_BYTES` long.
+    fn public_bytes(&self) -> Vec<u8> {
+        to_padded_bytes(&self.public)
+    }
+}
+
+/// Big-endian encoding of a number modulo `DH_PRIME`, left-padded with zeros
+/// to `DH_KEY_BYTES`.
+///
+/// `BigUint::to_bytes_be` drops leading zero bytes, so about one key in 256
+/// would otherwise come out shorter, and services that check the length
+/// (KWallet) refuse it with "Client public key size is invalid".
+fn to_padded_bytes(n: &BigUint) -> Vec<u8> {
+    let bytes = n.to_bytes_be();
+    let mut padded = vec![0; DH_KEY_BYTES - bytes.len()];
+    padded.extend_from_slice(&bytes);
+    padded
 }
 
 #[cfg(feature = "crypto-openssl")]
@@ -173,8 +190,8 @@ impl Session {
             EncryptionType::Dh => {
                 let keypair = Keypair::generate();
 
-                let session = service_proxy
-                    .open_session(ALGORITHM_DH, keypair.public.to_bytes_be().into())?;
+                let session =
+                    service_proxy.open_session(ALGORITHM_DH, keypair.public_bytes().into())?;
 
                 Self::encrypted_session(&keypair, session)
             }
@@ -201,7 +218,7 @@ impl Session {
                 let keypair = Keypair::generate();
 
                 let session = service_proxy
-                    .open_session(ALGORITHM_DH, keypair.public.to_bytes_be().into())
+                    .open_session(ALGORITHM_DH, keypair.public_bytes().into())
                     .await?;
 
                 Self::encrypted_session(&keypair, session)
@@ -319,3 +336,6 @@ mod test {
         assert!(session.get_aes_key().is_some());
     }
 }
+
+#[cfg(test)]
+mod tests;
