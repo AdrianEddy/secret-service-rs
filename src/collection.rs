@@ -142,6 +142,12 @@ impl<'a> Collection<'a> {
     /// answers it.
     ///
     /// [`create_item_unprompted`](Self::create_item_unprompted) hands that prompt back instead.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`create_item_unprompted`](Self::create_item_unprompted) and, when the service asks
+    /// for a prompt, those of [`CreatePrompt::prompt`]: [`Error::Prompt`] when the prompt is
+    /// dismissed or completes with `/` (no item was created).
     pub async fn create_item(
         &self,
         label: &str,
@@ -164,6 +170,11 @@ impl<'a> Collection<'a> {
     /// [`Created::Prompt`] rather than showing it. The caller shows it ([`CreatePrompt::prompt`],
     /// which returns the item) or dismisses it ([`CreatePrompt::dismiss`]), so a caller that may
     /// not prompt never waits on one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoResult`] when the service answers with neither the item nor a prompt (both `/`,
+    /// the path the Secret Service uses for no object), or the failure of a D-Bus call.
     pub async fn create_item_unprompted(
         &self,
         label: &str,
@@ -187,6 +198,10 @@ impl<'a> Collection<'a> {
 
         // The item "/": the service creates the item only once its prompt is shown and accepted.
         if created_item.item.as_str() == "/" {
+            // The prompt "/" too: the service neither created the item nor asks for a prompt.
+            if created_item.prompt.as_str() == "/" {
+                return Err(Error::NoResult);
+            }
             return Ok(Created::Prompt(CreatePrompt {
                 prompt: Prompt::new(self.conn.clone(), created_item.prompt),
                 session: self.session,
@@ -236,12 +251,17 @@ impl<'a> CreatePrompt<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Prompt`] when the prompt is dismissed, [`Error::PromptDisconnected`] when the
-    /// connection closes before it completes, [`Error::Zvariant`] when it completes with no
-    /// object path, or the failure of a D-Bus call.
+    /// [`Error::Prompt`] when the prompt is dismissed, or completes with `/` (no item: the path
+    /// the Secret Service uses for no object, so nothing was created, as when it is dismissed),
+    /// [`Error::PromptDisconnected`] when the connection closes before it completes,
+    /// [`Error::Zvariant`] when it completes with no object path, or the failure of a D-Bus call.
     pub async fn prompt(self, window_id: &str) -> Result<Item<'a>, Error> {
         let conn = self.prompt.conn.clone();
         let item_path = OwnedObjectPath::try_from(self.prompt.prompt(window_id).await?)?;
+        // "/": the prompt completed without creating the item, which is its dismissal.
+        if item_path.as_str() == "/" {
+            return Err(Error::Prompt);
+        }
         Item::new(conn, self.session, self.service_proxy, item_path).await
     }
 
